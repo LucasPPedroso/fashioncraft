@@ -5509,6 +5509,41 @@ pub(super) fn portuguese(text: &str) -> Option<&'static str> {
         "frame" => "quadro",
         "seams" => "costuras",
         "seam" => "costura",
+        "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Adicionar um zíper decorativo de 8 mm a 6 mm dentro desta borda. Para um zíper funcional, costure as duas bordas, selecione a costura e ative Zíper em suas propriedades."
+        }
+        "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Adicionar um zíper decorativo ao longo de uma borda selecionada. Para um zíper funcional, costure as duas bordas, selecione a costura e ative Zíper em suas propriedades."
+        }
+        "An outer contour edge cannot be deleted directly" => {
+            "Uma borda do contorno externo não pode ser excluída diretamente"
+        }
+        "Clone this fabric for the selected piece so other pieces keep their current look. Uncheck to update every piece sharing this fabric." => {
+            "Clone este tecido para a peça selecionada para que as outras mantenham sua aparência atual. Desmarque para atualizar todas as peças que usam este tecido."
+        }
+        "Decorative zipper" => "Zíper decorativo",
+        "Decorative zipper along one selected edge" => {
+            "Zíper decorativo ao longo de uma borda selecionada"
+        }
+        "Knife pleats take up twice their depth of fabric; box and inverted box pleats take up four times their depth" => {
+            "Pregas faca consomem o dobro de sua profundidade em tecido; pregas caixa e caixa invertida consomem o quádruplo"
+        }
+        "Nothing to delete" => "Nada para excluir",
+        "Repeat and turn apply only to the selected piece" => {
+            "Repetir e girar aplicam-se apenas à peça selecionada"
+        }
+        "Select one editable point to delete it" => "Selecione um ponto editável para excluí-lo",
+        "Select one seam in the seam list to delete it" => {
+            "Selecione uma costura na lista de costuras para excluí-la"
+        }
+        "Selected pieces only" => "Apenas as peças selecionadas",
+        "Switch to Edit to delete the selected point" => {
+            "Mude para Editar para excluir o ponto selecionado"
+        }
+        "Texture (this piece only)" => "Textura (apenas esta peça)",
+        "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Pespontos e zíperes decorativos seguem um segmento selecionado. Para um zíper funcional, costure as duas bordas, selecione a costura e ative Zíper em suas propriedades."
+        }
         _ => return None,
     })
 }
