@@ -83,6 +83,10 @@ pub(super) struct Selection {
     /// Every seam selected (Edit › Select all seams), for the bulk actions in the seam list.
     pub all_seams: bool,
     pub seam_card: Option<egui::Pos2>,
+    /// Open 2D selection context menu (position, frame opened).
+    pub board_menu: Option<(egui::Pos2, u64)>,
+    /// True while the 2D selection context menu owns pointer input (including its closing frame).
+    pub board_menu_blocked: bool,
     pub board_rect: Option<egui::Rect>,
     pub garment_rect: Option<egui::Rect>,
     pub clipboard: Option<PatternClipboard>,
@@ -732,6 +736,7 @@ impl Atelier {
                 self.authoring.board.point_groups.clear();
                 self.authoring.selection.seam = None;
                 self.authoring.selection.seam_card = None;
+                self.authoring.selection.board_menu = None;
                 self.status = format!(
                     "{} panels selected · {} · {} · moved pieces keep their drape",
                     self.selected_panels().len(),
@@ -913,22 +918,10 @@ impl Atelier {
         self.authoring.edge = None;
         self.authoring.selection.seam = None;
         self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = None;
     }
     pub(super) fn selected_panels(&self) -> Vec<String> {
-        let s = &self.authoring.selection.panels;
-        if self
-            .authoring
-            .selected
-            .as_ref()
-            .is_some_and(|id| s.contains(id))
-        {
-            s.iter()
-                .filter(|id| self.project.template.panels.iter().any(|p| &p.id == *id))
-                .cloned()
-                .collect()
-        } else {
-            self.authoring.selected.clone().into_iter().collect()
-        }
+        selected_panels_in(&self.project.template, &self.authoring)
     }
     pub(super) fn panel_selected(&self, id: &str) -> bool {
         self.authoring.selected.as_deref() == Some(id)
@@ -943,6 +936,7 @@ impl Atelier {
         self.inspector_tab = super::chrome::InspectorTab::Piece;
         self.authoring.selection.seam = None;
         self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = None;
         let mut ids: BTreeSet<_> = if toggle {
             self.selected_panels().into_iter().collect()
         } else {
@@ -1018,32 +1012,142 @@ impl Atelier {
             self.authoring.selected = self.authoring.selection.panels.iter().next().cloned();
             self.authoring.anchor = None;
             self.authoring.edge = None;
+            self.authoring.selection.seam = None;
+            self.authoring.selection.seam_card = None;
+            self.authoring.selection.board_menu = None;
             self.authoring.selection.clipboard = Some(clip);
             self.authoring.selection.paste_count += 1;
             self.status = i18n::tr(ui_lang, "Panels pasted · internal seams retained · arrange copies in 3D before simulation · Ctrl+Z to undo").into();
         }
     }
+    pub(super) fn resolve_delete(&self, allow_panels: bool, allow_point: bool) -> DeleteResolution {
+        resolve_delete_for(
+            &self.project.template,
+            &self.authoring,
+            allow_panels,
+            allow_point,
+            self.prefs.language,
+        )
+    }
+
+    pub(super) fn execute_delete_resolution(
+        &mut self,
+        resolution: DeleteResolution,
+    ) -> Result<(), String> {
+        let lang = self.prefs.language;
+        let command = match resolution {
+            DeleteResolution::Command(command) => *command,
+            DeleteResolution::Blocked(reason) => {
+                self.status = reason.clone();
+                return Err(reason);
+            }
+            DeleteResolution::Nothing => {
+                let reason = i18n::tr(lang, "Nothing to delete").to_owned();
+                self.status = reason.clone();
+                return Err(reason);
+            }
+        };
+        let mut applied_seam = |this: &mut Self, seam: String| this.remove_seam(seam);
+        let mut applied_other = |this: &mut Self, cmd: Command| this.edit(cmd);
+        run_delete_command(
+            command,
+            self,
+            &mut applied_seam,
+            &mut applied_other,
+            |this| &mut this.authoring,
+            |this| &this.status,
+        )
+    }
+
+    pub(super) fn delete_current_selection(
+        &mut self,
+        allow_panels: bool,
+        allow_point: bool,
+    ) -> Result<(), String> {
+        let resolution = self.resolve_delete(allow_panels, allow_point);
+        self.execute_delete_resolution(resolution)
+    }
+
+    pub(super) fn open_board_context_menu(&mut self, ctx: &egui::Context, at: egui::Pos2) {
+        self.authoring.radial.close();
+        self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = Some((at, ctx.cumulative_frame_nr()));
+        self.authoring.selection.board_menu_blocked = true;
+    }
+
+    pub(super) fn board_selection_context_menu(&mut self, ctx: &egui::Context) {
+        self.authoring.selection.board_menu_blocked = self.authoring.selection.board_menu.is_some();
+        let Some((at, opened_frame)) = self.authoring.selection.board_menu else {
+            return;
+        };
+        let allow_point = self.authoring.tool == Tool::Edit;
+        let Some(command) = prepare_board_context_menu(
+            &self.project.template,
+            &mut self.authoring,
+            &mut self.status,
+            self.prefs.language,
+        ) else {
+            return;
+        };
+        let title = match command.as_ref() {
+            Command::RemoveSeam { .. } => "Seam",
+            Command::RemoveLine { panel, line } => {
+                let closed = self
+                    .project
+                    .template
+                    .panels
+                    .iter()
+                    .find(|p| &p.id == panel)
+                    .and_then(|p| p.polygon.as_ref())
+                    .and_then(|poly| poly.lines.iter().find(|l| &l.id == line))
+                    .is_some_and(|l| l.closed);
+                if closed {
+                    "Internal shape"
+                } else {
+                    "Internal line"
+                }
+            }
+            Command::RemovePoint { .. } => "Points",
+            _ => "Piece",
+        };
+        match show_board_context_menu(ctx, at, opened_frame, title, self.prefs.language) {
+            BoardMenuAction::KeepOpen => {}
+            BoardMenuAction::Close => {
+                self.authoring.selection.board_menu = None;
+            }
+            BoardMenuAction::Delete => {
+                self.authoring.selection.board_menu = None;
+                let _ = self.delete_current_selection(true, allow_point);
+            }
+        }
+    }
+
     pub(super) fn clipboard_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input()
+            || self.template_browser_open()
             || self.authoring.radial.blocked
             || self.quick.blocked
+            || self.authoring.selection.board_menu_blocked
             || self.authoring.board.gesture_active()
             || self.authoring.drag.is_some()
         {
             return;
         }
-        if matches!(self.authoring.tool, Tool::Edit | Tool::Place)
-            && self.authoring.board.guides_ui.selected.is_none()
-            && self.authoring.anchor.is_none()
-            && self.authoring.edge.is_none()
-            && self.authoring.selection.seam.is_none()
-            && self.authoring.board.point_count() == 0
+        if self.authoring.board.guides_ui.selected.is_none()
+            && self.authoring.tool != Tool::Graphic
+            && self.authoring.draft.is_empty()
+            && self.authoring.trace_pen.is_none()
         {
-            let panels = self.selected_panels();
-            if !panels.is_empty()
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+            let allow_panels = matches!(self.authoring.tool, Tool::Edit | Tool::Place);
+            let allow_point = self.authoring.tool == Tool::Edit;
+            let resolution = self.resolve_delete(allow_panels, allow_point);
+            if !matches!(resolution, DeleteResolution::Nothing)
+                && ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                })
             {
-                self.edit(Command::RemovePanels { panels });
+                let _ = self.delete_current_selection(allow_panels, allow_point);
             }
         }
         let events = ctx.input(|i| i.events.clone());
@@ -1064,6 +1168,252 @@ impl Atelier {
             }
         }
     }
+}
+
+/// Outcome of resolving a Delete action for the current selection.
+#[derive(Clone)]
+pub(super) enum DeleteResolution {
+    Command(Box<Command>),
+    Blocked(String),
+    Nothing,
+}
+
+impl std::fmt::Debug for DeleteResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Command(cmd) => write!(f, "Command({})", cmd.name()),
+            Self::Blocked(reason) => write!(f, "Blocked({reason:?})"),
+            Self::Nothing => write!(f, "Nothing"),
+        }
+    }
+}
+
+pub(super) fn selected_panels_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &AuthoringUi,
+) -> Vec<String> {
+    let s = &authoring.selection.panels;
+    if authoring.selected.as_ref().is_some_and(|id| s.contains(id)) {
+        s.iter()
+            .filter(|id| template.panels.iter().any(|p| &p.id == *id))
+            .cloned()
+            .collect()
+    } else {
+        authoring.selected.clone().into_iter().collect()
+    }
+}
+
+pub(super) fn delete_selection_for(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &AuthoringUi,
+    allow_panels: bool,
+    allow_point: bool,
+) -> fashioncraft::authoring::DeleteSelection {
+    let point = if allow_point && authoring.edge.is_none() {
+        authoring.anchor.clone().filter(|(panel, k)| {
+            super::board::point_exists_in(template, panel, *k)
+                && super::board::delete_blocked_in(template, panel, *k).is_none()
+        })
+    } else {
+        None
+    };
+    let panels = if allow_panels && authoring.anchor.is_none() && authoring.board.point_count() == 0
+    {
+        selected_panels_in(template, authoring)
+    } else {
+        Vec::new()
+    };
+    fashioncraft::authoring::DeleteSelection {
+        seam: authoring.selection.seam.clone(),
+        edge: authoring.edge.clone(),
+        point,
+        panels,
+    }
+}
+
+pub(super) fn resolve_delete_for(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &AuthoringUi,
+    allow_panels: bool,
+    allow_point: bool,
+    lang: i18n::Language,
+) -> DeleteResolution {
+    let selection = delete_selection_for(template, authoring, allow_panels, allow_point);
+    if let Some(command) = fashioncraft::authoring::delete_command(template, &selection) {
+        return DeleteResolution::Command(Box::new(command));
+    }
+    if let Some(edge) = &authoring.edge {
+        let edge_seams = template
+            .seams
+            .iter()
+            .filter(|s| {
+                s.references().any(|r| {
+                    r.panel == edge.panel
+                        && r.edge == edge.edge
+                        && (r.edge.is_some() || r.side == edge.side)
+                })
+            })
+            .count();
+        let reason = if edge_seams > 1 {
+            "Select one seam in the seam list to delete it"
+        } else {
+            "An outer contour edge cannot be deleted directly"
+        };
+        return DeleteResolution::Blocked(i18n::tr(lang, reason).to_owned());
+    }
+    if let Some((panel, k)) = &authoring.anchor {
+        if let Some(reason) = super::board::delete_blocked_in(template, panel, *k) {
+            return DeleteResolution::Blocked(reason);
+        }
+        return DeleteResolution::Blocked(
+            i18n::tr(lang, "Switch to Edit to delete the selected point").to_owned(),
+        );
+    }
+    if authoring.board.point_count() > 0 {
+        return DeleteResolution::Blocked(
+            i18n::tr(lang, "Select one editable point to delete it").to_owned(),
+        );
+    }
+    DeleteResolution::Nothing
+}
+
+pub(super) fn resolve_menu_delete_for(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &AuthoringUi,
+    lang: i18n::Language,
+) -> DeleteResolution {
+    let allow_point = authoring.tool == Tool::Edit;
+    resolve_delete_for(template, authoring, true, allow_point, lang)
+}
+
+pub(super) fn run_delete_command<T>(
+    command: Command,
+    ctx: &mut T,
+    remove_seam: &mut dyn FnMut(&mut T, String) -> bool,
+    edit: &mut dyn FnMut(&mut T, Command) -> bool,
+    authoring: fn(&mut T) -> &mut AuthoringUi,
+    status: fn(&T) -> &str,
+) -> Result<(), String> {
+    match command {
+        Command::RemoveSeam { seam } => {
+            if remove_seam(ctx, seam) {
+                authoring(ctx).selection.board_menu = None;
+                Ok(())
+            } else {
+                Err(status(ctx).to_owned())
+            }
+        }
+        Command::RemoveLine { panel, line } => {
+            if edit(ctx, Command::RemoveLine { panel, line }) {
+                let a = authoring(ctx);
+                a.edge = None;
+                a.selection.seam_card = None;
+                a.selection.board_menu = None;
+                Ok(())
+            } else {
+                Err(status(ctx).to_owned())
+            }
+        }
+        other => {
+            if edit(ctx, other) {
+                authoring(ctx).selection.board_menu = None;
+                Ok(())
+            } else {
+                Err(status(ctx).to_owned())
+            }
+        }
+    }
+}
+
+pub(super) fn prepare_board_context_menu(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &mut AuthoringUi,
+    status: &mut String,
+    lang: i18n::Language,
+) -> Option<Box<Command>> {
+    let allow_point = authoring.tool == Tool::Edit;
+    match resolve_delete_for(template, authoring, true, allow_point, lang) {
+        DeleteResolution::Command(command) => Some(command),
+        DeleteResolution::Blocked(reason) => {
+            *status = reason;
+            authoring.selection.board_menu = None;
+            None
+        }
+        DeleteResolution::Nothing => {
+            *status = i18n::tr(lang, "Nothing to delete").to_owned();
+            authoring.selection.board_menu = None;
+            None
+        }
+    }
+}
+
+/// Outcome of the 2D selection context menu for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoardMenuAction {
+    KeepOpen,
+    Close,
+    Delete,
+}
+
+/// Compact context menu shown on secondary-click of a 2D selection (internal line/shape or seam).
+pub(super) fn show_board_context_menu(
+    ctx: &egui::Context,
+    at: egui::Pos2,
+    opened_frame: u64,
+    title: &'static str,
+    lang: i18n::Language,
+) -> BoardMenuAction {
+    let mut action = if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused) {
+        BoardMenuAction::Close
+    } else {
+        BoardMenuAction::KeepOpen
+    };
+    let bounds = ctx.content_rect();
+    let pos = egui::pos2(
+        at.x.clamp(
+            bounds.left() + 4.,
+            (bounds.right() - 160.).max(bounds.left() + 4.),
+        ),
+        at.y.clamp(
+            bounds.top() + 4.,
+            (bounds.bottom() - 72.).max(bounds.top() + 4.),
+        ),
+    );
+    let area = egui::Area::new(egui::Id::new("board-selection-context-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(136.);
+                ui.label(egui::RichText::new(i18n::tr(lang, title)).small().weak());
+                ui.separator();
+                let delete = ui.add(
+                    egui::Button::new(i18n::tr(lang, "Delete"))
+                        .shortcut_text("Del")
+                        .frame(false),
+                );
+                #[cfg(test)]
+                super::authoring_smoke::widget_harness::named(
+                    ui,
+                    &delete,
+                    "board.context_menu.delete",
+                );
+                if delete.clicked() {
+                    action = BoardMenuAction::Delete;
+                }
+            });
+        });
+    if action == BoardMenuAction::KeepOpen
+        && ctx.cumulative_frame_nr() > opened_frame
+        && ctx.input(|i| i.pointer.any_click())
+        && ctx
+            .pointer_hover_pos()
+            .is_some_and(|p| !area.response.rect.contains(p))
+    {
+        action = BoardMenuAction::Close;
+    }
+    action
 }
 
 /// Separating axis test on actual cloth triangles, not their bounding boxes.
@@ -2029,5 +2379,561 @@ mod tests {
         assert!(triangle_in_rect(t, r(-1., -1., 12.)));
         assert!(triangle_in_rect(t, r(4., -1., 2.)));
         assert!(!triangle_in_rect(t, r(7., 7., 2.)));
+    }
+
+    #[test]
+    fn selection_context_menu_delete_button_triggers_delete_action() {
+        use super::super::authoring_smoke::widget_harness::Harness;
+        let mut h = Harness::new(egui::vec2(600., 400.));
+        let mut action = BoardMenuAction::KeepOpen;
+        let mut draw = |ui: &mut egui::Ui, state: &mut BoardMenuAction| {
+            *state = show_board_context_menu(
+                ui.ctx(),
+                egui::pos2(120., 120.),
+                0,
+                "Internal line",
+                i18n::Language::English,
+            );
+        };
+        h.frame(&mut action, &mut draw);
+        h.frame(&mut action, &mut draw);
+        assert_eq!(action, BoardMenuAction::KeepOpen);
+        h.click("board.context_menu.delete", &mut action, &mut draw)
+            .unwrap();
+        assert_eq!(action, BoardMenuAction::Delete);
+    }
+
+    fn two_sewn_rectangles() -> (
+        fashioncraft::garment::GarmentTemplate,
+        String,
+        String,
+        String,
+    ) {
+        use fashioncraft::authoring;
+        use fashioncraft::garment::{
+            meshing::MeshingSettings,
+            seam::{BoundaryRef, Side},
+        };
+        let mut t = fashioncraft::garment::GarmentTemplate::two_panel_demo();
+        let fabric = t.fabrics[0].id.clone();
+        t = authoring::apply(
+            &t,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0., 0.),
+                    DVec2::new(0.4, 0.),
+                    DVec2::new(0.4, 0.5),
+                    DVec2::new(0., 0.5),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric: fabric.clone(),
+                replace: true,
+            },
+        )
+        .unwrap()
+        .template;
+        t = authoring::apply(
+            &t,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.6, 0.),
+                    DVec2::new(1.0, 0.),
+                    DVec2::new(1.0, 0.5),
+                    DVec2::new(0.6, 0.5),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric,
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_a = t.panels[0].id.clone();
+        let panel_b = t.panels[1].id.clone();
+        let edge_a = t.panels[0].polygon.as_ref().unwrap().edges[1].clone();
+        let edge_b = t.panels[1].polygon.as_ref().unwrap().edges[3].clone();
+        t = authoring::apply(
+            &t,
+            Command::Sew {
+                a: BoundaryRef {
+                    reversed: false,
+                    panel: panel_a.clone(),
+                    side: Side::Top,
+                    edge: Some(edge_a),
+                    range: [0., 1.],
+                },
+                b: BoundaryRef {
+                    reversed: false,
+                    panel: panel_b.clone(),
+                    side: Side::Top,
+                    edge: Some(edge_b),
+                    range: [0., 1.],
+                },
+                reverse: true,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let seam_id = t.seams[0].id.clone();
+        (t, panel_a, panel_b, seam_id)
+    }
+
+    #[test]
+    fn blocked_remembered_point_without_board_points_does_not_delete_panel() {
+        let (template, panel_a, _panel_b, _seam_id) = two_sewn_rectangles();
+        // Corner 1 of panel_a lies on sewn edge_1, so deleting it is blocked by delete_blocked.
+        let expected_reason = super::super::board::delete_blocked_in(&template, &panel_a, 1)
+            .expect("corner on sewn boundary must be blocked");
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            anchor: Some((panel_a.clone(), 1)),
+            ..Default::default()
+        };
+        // Simulate shift-click twice / Ctrl+Z / tool change / grading point selection:
+        // board has 0 selected points while anchor still remembers the blocked point.
+        assert_eq!(authoring.board.point_count(), 0);
+
+        let resolution =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&resolution, DeleteResolution::Blocked(reason) if reason == &expected_reason),
+            "Del on a blocked remembered point must report delete_blocked and never delete the piece; got {resolution:?}"
+        );
+
+        // Even after switching to Tool::Place (allow_point = false), the remembered anchor
+        // must still prevent deleting the whole piece.
+        authoring.tool = Tool::Place;
+        let place_resolution =
+            resolve_delete_for(&template, &authoring, true, false, i18n::Language::English);
+        assert!(
+            matches!(place_resolution, DeleteResolution::Blocked(_)),
+            "Del in Place with a remembered point must not delete the piece; got {place_resolution:?}"
+        );
+    }
+
+    #[test]
+    fn creating_internal_line_and_switching_tool_clear_previous_seam_selection_for_delete() {
+        let (template, panel_a, _panel_b, seam_id) = two_sewn_rectangles();
+        let with_line = fashioncraft::authoring::apply(
+            &template,
+            Command::InternalLine {
+                panel: panel_a.clone(),
+                points: vec![DVec2::new(0.1, 0.25), DVec2::new(0.3, 0.25)],
+                tangents: vec![DVec2::ZERO; 2],
+            },
+        )
+        .unwrap()
+        .template;
+        let line_id = with_line.panels[0]
+            .polygon
+            .as_ref()
+            .unwrap()
+            .lines
+            .last()
+            .unwrap()
+            .id
+            .clone();
+
+        // 1. Switching tool clears stale seam selection.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        assert!(authoring.begin_tool_switch(Tool::InternalLine, false));
+        assert!(
+            authoring.selection.seam.is_none(),
+            "switching tools must clear selection.seam"
+        );
+
+        // 2. Creating and selecting an internal line clears stale seam selection even directly.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        super::super::drafting_ui::select_created_internal_line(
+            &mut authoring,
+            panel_a.clone(),
+            line_id.clone(),
+        );
+        assert!(
+            authoring.selection.seam.is_none(),
+            "selecting a newly created internal line must clear selection.seam"
+        );
+        let res = resolve_delete_for(&with_line, &authoring, true, true, i18n::Language::English);
+        let DeleteResolution::Command(cmd) = res else {
+            panic!("expected RemoveLine command, got {res:?}");
+        };
+        let cmd = *cmd;
+        assert!(
+            matches!(&cmd, Command::RemoveLine { panel, line } if panel == &panel_a && line == &line_id),
+            "expected RemoveLine({panel_a}, {line_id}), got {}",
+            cmd.name()
+        );
+        let after = fashioncraft::authoring::apply(&with_line, cmd)
+            .unwrap()
+            .template;
+        assert!(after.panels[0].polygon.as_ref().unwrap().lines.is_empty());
+        assert!(
+            after.seams.iter().any(|s| s.id == seam_id),
+            "seam {seam_id} must survive when deleting the newly created internal line"
+        );
+    }
+
+    #[test]
+    fn edit_menu_delete_uses_same_resolution_and_never_falls_back_to_removing_panel() {
+        use fashioncraft::garment::seam::{BoundaryRef, Side};
+        let (template, panel_a, _panel_b, _seam_id) = two_sewn_rectangles();
+
+        // 1. Unsewn outer contour edge selected: Edit > Delete must NOT fall back to RemovePanels.
+        let authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(BoundaryRef {
+                reversed: false,
+                panel: panel_a.clone(),
+                side: Side::Top,
+                edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[0].clone()),
+                range: [0., 1.],
+            }),
+            ..Default::default()
+        };
+        let edge_res = resolve_menu_delete_for(&template, &authoring, i18n::Language::English);
+        assert!(
+            matches!(&edge_res, DeleteResolution::Blocked(msg) if !msg.is_empty()),
+            "Edit > Delete on unsewn outer edge must report a reason and never delete the panel; got {edge_res:?}"
+        );
+
+        // 2. Blocked remembered point selected: Edit > Delete must report delete_blocked, not RemovePanels.
+        let expected_reason = super::super::board::delete_blocked_in(&template, &panel_a, 1)
+            .expect("corner on sewn boundary must be blocked");
+        let authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            anchor: Some((panel_a.clone(), 1)),
+            ..Default::default()
+        };
+        let point_res = resolve_menu_delete_for(&template, &authoring, i18n::Language::English);
+        assert!(
+            matches!(&point_res, DeleteResolution::Blocked(msg) if msg == &expected_reason),
+            "Edit > Delete on blocked point must report delete_blocked; got {point_res:?}"
+        );
+
+        // 3. Only a panel selected (no edge, seam, anchor, or board points): Edit > Delete removes panel.
+        let authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            ..Default::default()
+        };
+        let panel_res = resolve_menu_delete_for(&template, &authoring, i18n::Language::English);
+        assert!(
+            matches!(panel_res, DeleteResolution::Command(ref cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels == &[panel_a])),
+            "Edit > Delete with only a panel selected should resolve RemovePanels; got {panel_res:?}"
+        );
+    }
+
+    #[test]
+    fn agent_select_pieces_and_bulk_selection_clear_stale_edge_and_seam_for_delete() {
+        use fashioncraft::garment::seam::{BoundaryRef, Side};
+        let (template, panel_a, panel_b, seam_id) = two_sewn_rectangles();
+        let outer_edge = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[0].clone()),
+            range: [0., 1.],
+        };
+        let sewn_edge = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[1].clone()),
+            range: [0., 1.],
+        };
+
+        // 1. Agent select {pieces} without clear after selecting an unsewn outer edge:
+        // Del and Edit > Delete must delete pieces A and B, not report outer contour edge error.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(outer_edge),
+            ..Default::default()
+        };
+        super::super::agent_tools::apply_agent_select(
+            &template,
+            &mut authoring,
+            &serde_json::json!({ "pieces": [&panel_a, &panel_b] }),
+        )
+        .unwrap();
+        assert!(
+            authoring.edge.is_none(),
+            "agent select {{pieces}} must clear stale edge"
+        );
+        let del_res =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&del_res, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels.len() == 2)),
+            "Del after agent select {{pieces}} must delete both pieces; got {del_res:?}"
+        );
+        let menu_res = resolve_menu_delete_for(&template, &authoring, i18n::Language::English);
+        assert!(
+            matches!(&menu_res, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels.len() == 2)),
+            "Edit > Delete after agent select {{pieces}} must delete both pieces; got {menu_res:?}"
+        );
+
+        // 2. Agent select {pieces} without clear after selecting a sewn edge/seam:
+        // Del must delete both pieces, not the old seam.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(sewn_edge),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        authoring.selection.seam_card = Some(egui::pos2(10., 10.));
+        super::super::agent_tools::apply_agent_select(
+            &template,
+            &mut authoring,
+            &serde_json::json!({ "pieces": [&panel_a, &panel_b] }),
+        )
+        .unwrap();
+        assert!(
+            authoring.selection.seam.is_none(),
+            "agent select {{pieces}} must clear stale selection.seam"
+        );
+        assert!(authoring.selection.seam_card.is_none());
+        let del_res2 =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&del_res2, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels.len() == 2)),
+            "Del after agent select {{pieces}} must delete both pieces, not stale seam {seam_id}; got {del_res2:?}"
+        );
+
+        // 3. Select all / invert selection after selecting a seam must also clear selection.seam.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        let all: BTreeSet<String> = [panel_a, panel_b].into_iter().collect();
+        super::super::camera_views::apply_bulk_panel_selection(&mut authoring, all);
+        assert!(
+            authoring.selection.seam.is_none(),
+            "bulk panel selection (Select all / Invert) must clear stale selection.seam"
+        );
+        let bulk_res =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&bulk_res, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels.len() == 2)),
+            "Del after Select all / Invert must delete selected pieces, not stale seam {seam_id}; got {bulk_res:?}"
+        );
+    }
+
+    #[test]
+    fn walk_seam_and_tear_selection_update_edge_so_delete_targets_chosen_seam() {
+        use fashioncraft::garment::seam::{BoundaryRef, Side};
+        let (template, panel_a, _panel_b, seam_id) = two_sewn_rectangles();
+        let stale_outer_edge = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[0].clone()),
+            range: [0., 1.],
+        };
+
+        let mut authoring = AuthoringUi {
+            tool: Tool::WalkSeam,
+            selected: Some(panel_a),
+            edge: Some(stale_outer_edge),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id.clone());
+
+        let res = resolve_delete_for(&template, &authoring, false, false, i18n::Language::English);
+        assert!(
+            matches!(&res, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemoveSeam { seam } if seam == &seam_id)),
+            "Del after Walk seam / Tear seam selection must remove {seam_id}, not fail on stale outer edge; got {res:?}"
+        );
+    }
+
+    #[test]
+    fn execute_delete_resolution_reports_error_when_seam_removal_is_rejected() {
+        struct Stub {
+            authoring: AuthoringUi,
+            status: String,
+        }
+        let mut stub = Stub {
+            authoring: AuthoringUi::default(),
+            status: "Cannot remove seam".into(),
+        };
+        stub.authoring.selection.board_menu = Some((egui::pos2(50., 50.), 1));
+        let mut reject_seam = |_s: &mut Stub, _seam: String| false;
+        let mut unused_edit = |_s: &mut Stub, _cmd: Command| true;
+        let result = run_delete_command(
+            Command::RemoveSeam {
+                seam: "seam_1".into(),
+            },
+            &mut stub,
+            &mut reject_seam,
+            &mut unused_edit,
+            |s| &mut s.authoring,
+            |s| &s.status,
+        );
+        assert_eq!(
+            result,
+            Err("Cannot remove seam".to_owned()),
+            "rejected RemoveSeam must return Err(status), not Ok(())"
+        );
+    }
+
+    #[test]
+    fn board_context_menu_records_status_reason_when_delete_is_refused() {
+        use fashioncraft::garment::seam::{BoundaryRef, Side};
+        let (mut template, panel_a, panel_b, _seam_id) = two_sewn_rectangles();
+        // Add a second partial seam on the same boundary so edge has 2 seams with selection.seam = None.
+        let edge_a = template.panels[0].polygon.as_ref().unwrap().edges[1].clone();
+        let edge_b = template.panels[1].polygon.as_ref().unwrap().edges[3].clone();
+        template.seams[0].a.range = [0.0, 0.4];
+        template.seams[0].b.range = [0.0, 0.4];
+        template = fashioncraft::authoring::apply(
+            &template,
+            Command::Sew {
+                a: BoundaryRef {
+                    reversed: false,
+                    panel: panel_a.clone(),
+                    side: Side::Top,
+                    edge: Some(edge_a.clone()),
+                    range: [0.6, 1.0],
+                },
+                b: BoundaryRef {
+                    reversed: false,
+                    panel: panel_b,
+                    side: Side::Top,
+                    edge: Some(edge_b),
+                    range: [0.6, 1.0],
+                },
+                reverse: true,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(BoundaryRef {
+                reversed: false,
+                panel: panel_a,
+                side: Side::Top,
+                edge: Some(edge_a),
+                range: [0., 1.],
+            }),
+            ..Default::default()
+        };
+        authoring.selection.seam = None;
+        authoring.selection.board_menu = Some((egui::pos2(100., 100.), 1));
+        let mut status = String::new();
+
+        let cmd = prepare_board_context_menu(
+            &template,
+            &mut authoring,
+            &mut status,
+            i18n::Language::English,
+        );
+        assert!(cmd.is_none());
+        assert!(authoring.selection.board_menu.is_none());
+        assert_eq!(
+            status, "Select one seam in the seam list to delete it",
+            "refused context menu delete must write the reason to status instead of closing silently"
+        );
+    }
+
+    #[test]
+    fn select_seam_in_preserves_selected_side_b_and_falls_back_to_side_a() {
+        let (mut template, panel_a, panel_b, seam_id) = two_sewn_rectangles();
+        // Add a third unrelated piece panel_c.
+        let fabric = template.fabrics[0].id.clone();
+        template = fashioncraft::authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(1.4, 0.0),
+                    DVec2::new(1.8, 0.0),
+                    DVec2::new(1.8, 0.5),
+                    DVec2::new(1.4, 0.5),
+                ],
+                tangents: vec![],
+                meshing: fashioncraft::garment::meshing::MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric,
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_c = template.panels[2].id.clone();
+        let side_a_edge = template.seams[0].a.edge.clone();
+        let side_b_edge = template.seams[0].b.edge.clone();
+
+        // 1. Side B selected: keep panel_b selected and point edge to side B.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_b.clone()),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id.clone());
+        assert_eq!(
+            authoring.selected.as_deref(),
+            Some(panel_b.as_str()),
+            "select_seam_in must keep side B selected when side B is already selected"
+        );
+        let edge_b = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_b.panel, panel_b);
+        assert_eq!(edge_b.edge, side_b_edge);
+        let res = resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(matches!(
+            &res,
+            DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemoveSeam { seam } if seam == &seam_id)
+        ));
+
+        // 2. Side A selected: keep panel_a selected and point edge to side A.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id.clone());
+        assert_eq!(authoring.selected.as_deref(), Some(panel_a.as_str()));
+        let edge_a = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_a.panel, panel_a);
+        assert_eq!(edge_a.edge, side_a_edge);
+
+        // 3. Unrelated panel_c selected: fall back to side A.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_c),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id);
+        assert_eq!(authoring.selected.as_deref(), Some(panel_a.as_str()));
+        let edge_fallback = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_fallback.panel, panel_a);
+        assert_eq!(edge_fallback.edge, side_a_edge);
     }
 }

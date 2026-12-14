@@ -33,7 +33,9 @@ files, which load and save exactly as before) holds:
 - **Size groups.** Each has sizes from smallest to largest, a base size and the size on show.
   Sizes have stable ids (`s1`, `s2`…), so renaming one keeps its rules. A size can be hidden
   (kept, but left out of the selector, the review and the export); the base size and the size
-  on show cannot be. A panel follows the first group unless it is assigned to another.
+  on show cannot be. A panel follows the first group unless it is assigned to another. Removing a
+  size affects only panels in that group and spells out stepped rules before removing an
+  interior size so every remaining size across all groups keeps its exact geometry.
 - **Grade rules, per panel.** A contour point is named by the boundary that starts at it, the
   same stable name seams, notches and allowances use. A rule gives the point's growth from the
   base size in each size, as X/Y in the panel's material frame (millimetres in the interface,
@@ -73,11 +75,12 @@ rules when it is needed (`grading::apply`). Rule edits are ordinary undoable edi
 ## The size on show
 
 The board always edits the base size: dragging a point changes the pattern, and every size
-follows. The size on show is what **compiles**: `GarmentTemplate::compile` grades the template
-into the sizes on show first, so the 3D view, the simulation, the 3D exports and every edit's
-validation see that size. Picking a size is a view, not an edit: it does not enter the undo
-history, and undo keeps the size on show (`apply::keep_shown_sizes`). A rule change in a size
-that is not on show is draft data: it does not stop or reset the simulation.
+follows. The size on show is what **compiles** and **prints at 1:1**: `GarmentTemplate::compile`
+and 1:1 PDF/SVG printing grade the template into the sizes on show first, so the 3D view, the
+simulation, the 3D exports, the 1:1 pattern print (with each piece labelled by its size) and
+every edit's validation see that size. Picking a size is a view, not an edit: it does not enter
+the undo history, and undo keeps the size on show (`apply::keep_shown_sizes`). A rule change in
+a size that is not on show is draft data: it does not stop or reset the simulation.
 
 Material coordinates start at zero, so a size that grows past the base's left or top edge is
 moved over in the compiled garment, and its placement moved back by the same amount: the cloth
@@ -117,15 +120,19 @@ by `i18n`).
 The DXF holds the pieces in the base size, as before, with:
 
 - `Sample Size:` the base size's name and `Grade Rule Table:` the table's name (the file's
-  stem in capitals) in the Style System Text, and `Size:` the base size in each piece.
-- A grade rule number, a TEXT `# n`, on every point that carries a rule, at the point:
-  - every grade point of the sew line, and the corresponding corners of the cut line;
-  - every other point of a written line (sew line, cut line, cutouts and their sew lines,
-    internal lines) whose growth differs by more than 0.005 mm from what a reader gives a
-    point without a rule: the proportional blend of the tagged points before and after it
-    along the line, or no growth on a line with none. That covers proportional points next to
-    curve rules, curve points, cutouts and internal lines (which follow the outline);
-  - every notch with a notch rule, on layer 4 at the notch.
+  stem or garment name in capitals, capped at 40 characters) in the Style System Text, and
+  `Size:` the base size in each piece.
+- A grade rule number, a TEXT `# n`, on every point that carries a rule, placed at the point
+  on the point's own layer:
+  - layer 14 for every grade point of the sew line (or layer 1 when there is no separate sew
+    line), and layer 1 for the corresponding corners of the cut line;
+  - every other point of a written line whose growth differs by more than 0.005 mm from what a
+    reader gives a point without a rule (the proportional blend of the tagged points before
+    and after it along the line, or no growth on a line with none): layer 14 for sew lines and
+    cutout sew lines, layer 1 for the cut line, layer 11 for cutouts, and layer 8 for internal
+    lines. That covers proportional points next to curve rules, curve points, cutouts and
+    internal lines (which follow the outline);
+  - layer 4 for every notch with a notch rule, at the notch.
 - A grade reference line on layer 5: horizontal, through the middle of the piece, along +X.
   Rules are given along it.
 
@@ -157,26 +164,59 @@ in size-list order, four pairs to a line; millimetres with 2 decimals (metric) o
   breaks; `RULE: DELTA <integer>` (only DELTA rules); `END` or the end of the file.
 - A rule whose sample growth is not zero is measured from the sample instead (noted).
 - `NUMBER OF SIZES` that disagrees with the size list is noted; the list is used.
-- A `# n` (or `#n`, or `# n, m`: the first number) on layers 1–5, 13 or 80–83 is a grade
-  rule number; on layer 4 or 80–83 it grades a notch.
+- A `# n` (or `#n`, or `# n, m`: the first number, including negative integers such as `# -1`)
+  on layers 1–5, 8, 11, 13, 14 or 80–83 is a grade rule number, stored with its layer and never
+  kept as a cutting note or written to layer 15; on layer 4 or 80–83 it grades a notch.
+- A layer-1 grade-rule point that lies on the sew line (within 0.05 mm) counts as an outline
+  grade point just like layer 14 — including when a piece carries a coincident layer-14 sew
+  line with zero seam allowance. If both layer 14 and layer 1 place a rule at the same sew
+  position, layer 14 wins (silently when both rules agree, and with a piece note when they
+  differ).
+- A `GRADE RULE TABLE` name longer than 40 characters is trimmed to 40 characters with a note
+  on import so it always fits FashionCraft's size-group name limit.
 - The first line on layer 5 is the grade reference line: rules are turned from its direction
   into the drawing's. Without one, rules follow the drawing's X axis.
 
-On import, a number on an outline corner (within 0.05 mm) becomes that point's rule; corners
-without one become proportional points (unless the outline has none, then nothing grows). When
-only the cut line's corners carry numbers, the nearest sew-line corners take them. Numbers on
-curve points (within 0.15 mm, the importer refits curves within 0.1 mm) become the curve's rule:
-the middle's growth that puts the size's curve nearest its graded points, by Gauss-Newton on
-the distance. Numbers on notches become a notch rule (fixed from the start, with the distance
-the growth gives in each size). Numbers on cutouts and internal lines are not needed: those
-follow the outline. The sizes come from the table; an existing group with the same sizes and
-base is reused, else a group is added.
+On import with an active `.rul` table, an interior outline grade-rule point across any
+non-notch, non-internal, non-cutout outline layer (layer 14 sew, legacy layer 5, point layers
+2/3/13, and layer 1 whenever it sits on the sew line within 0.05 mm, or off-sew cut-line
+rules projected onto the nearest sew vertex when no non-layer-1 outline rules exist) is
+treated as a mandatory split point during boundary fitting only when its rule actually moves
+in at least one size, so moving graded points become exact boundary corners and receive their
+exact rule (within 0.05 mm) instead of being approximated inside a single curve rule. Without
+a `.rul` table, or when an interior outline rule has zero growth in all sizes, curves are not
+split there (the number of ignored interior grade-rule points is noted on the piece) and
+`attach` skips stationary non-turn curve points so they neither pin curve-fit splits to zero
+nor distort curve rules. Corners without a rule become proportional points (unless the outline
+has none, then nothing grows). When only an offset cut line carries numbers (points farther
+than 0.05 mm from the sew line), each cut-line point projects onto the nearest sew vertex
+only if its distance stays within the mitered local seam allowance plus a 2 mm tolerance
+(`dxf_aama::template::cut_projection_limit`), so stray or distant points are ignored instead
+of snapping onto an unrelated vertex. For curved boundaries, `attach` reconstructs the CAD
+arc-length-interpolated growth field along the raw sew outline (linear by arc length between
+neighbouring tagged raw vertices) and fits each curved boundary's `Target::Curve` rule by
+Gauss-Newton on geometric distance so piecewise cubics with non-uniform Bézier
+parameterization (`u(t) != t`) follow the CAD graded curve instead of drifting along
+parameter `t`. When a single symmetric curve bump still leaves a residual above 0.15 mm on a
+CAD curve (for example, an unsplit moving interior grade point when `prepare` was called
+without a rule table, or an asymmetric cubic's antisymmetric parameterization residual),
+`attach` refines the unsewn curved edge by exact de Casteljau subdivision while preserving
+base geometry, seam allowances and notch keepouts.
+Numbers on notches become a notch rule (fixed from the start, with the distance the growth
+gives in each size). Numbers on cutouts and internal lines are not needed: those follow the
+outline. The sizes come from the table; an existing group with the same sizes and base is
+reused, else a group is added.
 
 ### Choices where the public description is silent or ambiguous
 
-- **Layer of the rule numbers.** The description says both that the number sits "on the layer
-  of the point element" and that it is found "on layer 5 or layer 4 for notches". FashionCraft
-  writes layer 5 (4 for notches) and reads any of 1–5, 13 and 80–83.
+- **Layer of the rule numbers.** The public description says both that the number sits "on the
+  layer of the point element" and that it is found "on layer 5 or layer 4 for notches".
+  FashionCraft writes each `# n` on the layer of the point it grades (14 for sew and cutout
+  sew lines, 1 for the cut line or outline without allowance, 11 for cutouts, 8 for internal
+  lines, 4 for notches) while keeping the horizontal grade reference line on layer 5, and
+  reads any of 1–5, 8, 11, 13, 14 and 80–83 so legacy layer-5 exports still import cleanly.
+  Verified with a private interoperability test by opening a FashionCraft export in a
+  commercial pattern CAD; no vendor files or code were copied.
 - **Interpolation of points without a rule.** Described as proportional to the neighbouring
   grade points, without saying how. FashionCraft assumes linear by length along the line, and
   writes a rule for every point where that would be off by more than 0.005 mm, so a reader that
@@ -213,9 +253,8 @@ from the writer.
   grade reference lines, grade points and their `# <ID>` texts, the rule table's syntax and an
   example table, graded nests.
   <https://dorthehansen.com/wp-content/uploads/2014/10/ePattern-ASTM-Standard.pdf>
-- Grafis help, *Export formats and their characteristics*: the base size in the DXF, the other
-  sizes as a rule table in a separate `.RUL` file.
-  <https://help.grafis.de/en-gb/Content/ExportIImport/Exportformate_und_deren_Besonderheiten.htm>
+- Public pattern-CAD export format documentation (specific source kept privately by the owner):
+  the base size in the DXF, the other sizes as a rule table in a separate `.RUL` file.
 - K. Hormann, M. S. Floater, *Mean value coordinates for arbitrary planar polygons*, ACM
   Transactions on Graphics 25(4), 2006.
 
@@ -234,6 +273,12 @@ code were read.
 - A notch's rule follows its place in the base size: moving the notch drops the rule.
 - Curve rules move both control points alike; a curve that changes shape unevenly between sizes
   needs a corner (a point) in between.
+- Graphic grading rules are keyed by graphic placement id rather than panel id, so
+  `Grading::remove_size` only removes a size id from graphic rules directly when no other group
+  still uses that id; calling `Grading::sanitize(&template)` (as the UI does) prunes stale
+  graphic entries per panel group.
+- 1:1 printing outputs one size per group at a time (the active size or explicit override), not
+  a nested multi-size sheet.
 
 ## Tests
 

@@ -202,7 +202,74 @@ impl AuthoringUi {
             return false;
         }
         self.clear_3d_modal_tools();
+        self.selection.seam = None;
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
         true
+    }
+
+    /// Selects `edge` (and optional `seam`) without mutating any in-progress sewing draft
+    /// (`ends`, `ends_t`, `reverse`, M:N `sewing.sides`, Free sewing `sewing.start`, or `sewing.card`).
+    pub(super) fn select_boundary_without_sewing_draft(
+        &mut self,
+        edge: BoundaryRef,
+        seam: Option<String>,
+    ) {
+        self.selection.panels.clear();
+        self.selected = Some(edge.panel.clone());
+        self.edge = Some(edge);
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.selection.seam = seam;
+        self.selection.seam_card = None;
+    }
+
+    pub(super) fn focus_edit_drag(&mut self) {
+        self.edge = None;
+        self.selection.seam = None;
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
+    }
+
+    pub(super) fn focus_point_drag(&mut self, panel: String, k: usize) {
+        self.anchor = Some((panel, k));
+        self.focus_edit_drag();
+    }
+
+    pub(super) fn focus_body_drag(&mut self) {
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.focus_edit_drag();
+    }
+
+    pub(super) fn select_seam_in(
+        &mut self,
+        template: &fashioncraft::garment::GarmentTemplate,
+        seam_id: String,
+    ) {
+        let current = self.selected.as_deref();
+        let edge = template.seams.iter().find(|s| s.id == seam_id).map(|s| {
+            current
+                .and_then(|panel| s.references().find(|r| r.panel == panel))
+                .unwrap_or(&s.a)
+                .clone()
+        });
+        self.selection.panels.clear();
+        if let Some(ref e) = edge {
+            self.selected = Some(e.panel.clone());
+        }
+        self.edge = edge;
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.selection.seam = Some(seam_id);
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
     }
 
     /// Resets transient 2D pen draft state and centres the board for `2D Pattern › New sheet`.
@@ -1749,7 +1816,11 @@ impl Atelier {
         if self.template_browser_open() {
             return;
         }
-        if ctx.egui_wants_keyboard_input() || self.authoring.radial.blocked || self.quick.blocked {
+        if ctx.egui_wants_keyboard_input()
+            || self.authoring.radial.blocked
+            || self.quick.blocked
+            || self.authoring.selection.board_menu_blocked
+        {
             return;
         }
         if self.authoring.tool == Tool::WalkSeam {
@@ -1790,21 +1861,6 @@ impl Atelier {
         }
         for id in super::keymap::pressed(self.prefs.keymap, ctx) {
             self.invoke_command(id, ctx);
-        }
-        if matches!(self.authoring.tool, Tool::Edit | Tool::Sew) {
-            let seams = self.edge_seams();
-            let seam = self
-                .authoring
-                .selection
-                .seam
-                .clone()
-                .filter(|id| seams.contains(id))
-                .or_else(|| (seams.len() == 1).then(|| seams[0].clone()));
-            if let Some(id) = seam
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
-            {
-                self.remove_seam(id);
-            }
         }
         if ctx.input_mut(|i| {
             i.consume_key(

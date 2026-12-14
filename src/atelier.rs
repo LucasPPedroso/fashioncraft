@@ -1353,8 +1353,12 @@ impl Atelier {
                 self.paste_panels(clip, ctx);
             }
             Id::DeletePieces => {
-                let panels = self.selected_panels();
-                self.edit(fashioncraft::authoring::Command::RemovePanels { panels });
+                let resolution = selection::resolve_menu_delete_for(
+                    &self.project.template,
+                    &self.authoring,
+                    self.prefs.language,
+                );
+                self.execute_delete_resolution(resolution)?;
             }
             Id::DuplicatePiece => {
                 let panel = self
@@ -2366,6 +2370,7 @@ impl eframe::App for Atelier {
             && !self.settings_open
             && !self.authoring.radial.blocked
             && !self.quick.blocked
+            && !self.authoring.selection.board_menu_blocked
             && self.authoring.preview.is_none()
             && !self.authoring.board.gesture_active()
             && self.grab.is_none()
@@ -2402,6 +2407,7 @@ impl eframe::App for Atelier {
                 self.set_authoring_tool(tool, rotate);
             }
             self.quick_actions(&ctx);
+            self.board_selection_context_menu(&ctx);
             self.sewing_context(&ctx);
             self.clipboard_shortcuts(&ctx);
             self.history_shortcuts(&ctx);

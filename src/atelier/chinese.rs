@@ -3026,7 +3026,9 @@ pub(super) fn chinese(text: &str) -> Option<&'static str> {
         }
         "Number of pleats" => "褶裥数量",
         "Depth" => "深度",
-        "Each pleat takes up twice its depth of fabric" => "每个褶裥占用相当于其深度两倍的面料",
+        "Knife pleats take up twice their depth of fabric; box and inverted box pleats take up four times their depth" => {
+            "刀褶占用其深度两倍的面料；箱式褶和倒箱式褶占用四倍的面料"
+        }
         "Kind" => "类型",
         "Knife" => "刀褶",
         "Box pleat" => "箱式褶",
@@ -5083,6 +5085,28 @@ pub(super) fn chinese(text: &str) -> Option<&'static str> {
         "boundary:dart" => "省道",
         "boundary:pocket" => "口袋边",
         "boundary:button-bar" => "扣位线",
+        "Selected pieces only" => "仅所选裁片",
+        "Clone this fabric for the selected piece so other pieces keep their current look. Uncheck to update every piece sharing this fabric." => {
+            "为所选裁片复制此面料，使其他裁片保持当前外观。取消勾选可更新共享此面料的所有裁片。"
+        }
+        "Decorative zipper" => "装饰拉链",
+        "Decorative zipper along one selected edge" => "沿单个所选边添加装饰拉链",
+        "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "沿单个所选边添加装饰拉链。如需可开合的功能拉链，请先缝合两条边，选中缝线，并在其属性中启用拉链。"
+        }
+        "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "明线和装饰拉链沿单个所选线段添加。如需可开合的功能拉链，请先缝合两条边，选中缝线，并在其属性中启用拉链。"
+        }
+        "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "在此单条边内侧 6 mm 处添加一条 8 mm 装饰拉链。如需可开合的功能拉链，请先缝合两条边，选中缝线，并在其属性中启用拉链。"
+        }
+        "An outer contour edge cannot be deleted directly" => "无法直接删除外轮廓边",
+        "Select one seam in the seam list to delete it" => "请在缝线列表中选择一条缝线再删除",
+        "Switch to Edit to delete the selected point" => "请切换到编辑工具以删除所选点",
+        "Select one editable point to delete it" => "请选择一个可编辑点再删除",
+        "Nothing to delete" => "没有可删除的内容",
+        "Texture (this piece only)" => "贴图（仅此裁片）",
+        "Repeat and turn apply only to the selected piece" => "重复和旋转仅应用于所选裁片",
         _ => return None,
     })
 }

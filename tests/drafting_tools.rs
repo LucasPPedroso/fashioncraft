@@ -580,3 +580,276 @@ fn internal_path_rejects_adjacent_backtracking() {
         .is_err()
     );
 }
+
+#[test]
+fn delete_command_removes_internal_line_and_shape_preserving_other_ids_and_undo() {
+    use fashioncraft::{
+        authoring::{DeleteSelection, History},
+        garment::seam::{BoundaryRef, Side},
+    };
+    let t = square();
+    let panel = t.panels[0].id.clone();
+
+    // Add two open internal lines and two closed internal shapes on the same piece.
+    let t = authoring::apply(
+        &t,
+        Command::InternalLine {
+            panel: panel.clone(),
+            points: vec![DVec2::new(0.08, 0.10), DVec2::new(0.28, 0.10)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalLine {
+            panel: panel.clone(),
+            points: vec![DVec2::new(0.32, 0.10), DVec2::new(0.52, 0.10)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalPolygon {
+            panel: panel.clone(),
+            points: vec![
+                DVec2::new(0.08, 0.25),
+                DVec2::new(0.24, 0.25),
+                DVec2::new(0.24, 0.45),
+                DVec2::new(0.08, 0.45),
+            ],
+            tangents: vec![DVec2::ZERO; 4],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalPolygon {
+            panel: panel.clone(),
+            points: vec![
+                DVec2::new(0.34, 0.25),
+                DVec2::new(0.50, 0.25),
+                DVec2::new(0.50, 0.45),
+                DVec2::new(0.34, 0.45),
+            ],
+            tangents: vec![DVec2::ZERO; 4],
+        },
+    )
+    .unwrap()
+    .template;
+
+    let ids_of = |tmpl: &fashioncraft::garment::GarmentTemplate| -> Vec<String> {
+        tmpl.panels[0]
+            .polygon
+            .as_ref()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|l| l.id.clone())
+            .collect()
+    };
+    let initial_ids = ids_of(&t);
+    assert_eq!(initial_ids.len(), 4);
+    let open_target = initial_ids[0].clone();
+    let open_keep = initial_ids[1].clone();
+    let shape_target = initial_ids[2].clone();
+    let shape_keep = initial_ids[3].clone();
+    assert!(!t.panels[0].polygon.as_ref().unwrap().lines[0].closed);
+    assert!(t.panels[0].polygon.as_ref().unwrap().lines[2].closed);
+
+    let sel_for = |line_id: &str| DeleteSelection {
+        seam: None,
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel.clone(),
+            side: Side::Top,
+            edge: Some(line_id.to_owned()),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel.clone()],
+    };
+
+    // 1. Delete the selected open internal line through the Delete command path.
+    let bytes_before_open = serde_json::to_vec(&t).unwrap();
+    let open_cmd = authoring::delete_command(&t, &sel_for(&open_target))
+        .expect("Delete must resolve a selected open internal line");
+    assert!(
+        matches!(&open_cmd, Command::RemoveLine { panel: p, line: l } if p == &panel && l == &open_target),
+        "expected RemoveLine({panel}, {open_target}), got {}",
+        open_cmd.name()
+    );
+    let mut history = History::default();
+    history.record(t.clone());
+    let after_open = authoring::apply(&t, open_cmd).unwrap().template;
+    assert_eq!(
+        ids_of(&after_open),
+        vec![open_keep.clone(), shape_target.clone(), shape_keep.clone()],
+        "other internal line/shape IDs must stay unchanged"
+    );
+
+    // 2. Delete the selected closed internal shape through the Delete command path.
+    let bytes_before_shape = serde_json::to_vec(&after_open).unwrap();
+    let shape_cmd = authoring::delete_command(&after_open, &sel_for(&shape_target))
+        .expect("Delete must resolve a selected closed internal shape");
+    assert!(
+        matches!(&shape_cmd, Command::RemoveLine { panel: p, line: l } if p == &panel && l == &shape_target),
+        "expected RemoveLine({panel}, {shape_target}), got {}",
+        shape_cmd.name()
+    );
+    history.record(after_open.clone());
+    let after_shape = authoring::apply(&after_open, shape_cmd).unwrap().template;
+    assert_eq!(
+        ids_of(&after_shape),
+        vec![open_keep.clone(), shape_keep.clone()],
+        "remaining internal line/shape IDs must stay unchanged"
+    );
+
+    // 3. Undo restores the closed shape first, then the open line, with exact bytes and IDs.
+    let undo_shape = history.restore(&after_shape, false).unwrap().template;
+    assert_eq!(serde_json::to_vec(&undo_shape).unwrap(), bytes_before_shape);
+    assert_eq!(
+        ids_of(&undo_shape),
+        vec![open_keep, shape_target, shape_keep]
+    );
+    let undo_open = history.restore(&undo_shape, false).unwrap().template;
+    assert_eq!(serde_json::to_vec(&undo_open).unwrap(), bytes_before_open);
+    assert_eq!(ids_of(&undo_open), initial_ids);
+}
+
+#[test]
+fn delete_command_removes_newly_selected_internal_line_while_preserving_previous_seam() {
+    use fashioncraft::{
+        authoring::DeleteSelection,
+        garment::seam::{BoundaryRef, Side},
+    };
+    // Two rectangular panels joined by seam S on edge_1 <-> edge_3.
+    let base = add(
+        &square(),
+        Primitive::Rectangle,
+        DVec2::splat(0.6),
+        DVec2::new(1.0, 0.0),
+        false,
+    );
+    let panel_a = base.panels[0].id.clone();
+    let panel_b = base.panels[1].id.clone();
+    let edge_a = base.panels[0].polygon.as_ref().unwrap().edges[1].clone();
+    let edge_b = base.panels[1].polygon.as_ref().unwrap().edges[3].clone();
+    let sewn = authoring::apply(
+        &base,
+        Command::Sew {
+            a: BoundaryRef {
+                reversed: false,
+                panel: panel_a.clone(),
+                side: Side::Top,
+                edge: Some(edge_a.clone()),
+                range: [0., 1.],
+            },
+            b: BoundaryRef {
+                reversed: false,
+                panel: panel_b.clone(),
+                side: Side::Top,
+                edge: Some(edge_b),
+                range: [0., 1.],
+            },
+            reverse: true,
+            ease: false,
+        },
+    )
+    .unwrap()
+    .template;
+    let seam_id = sewn.seams[0].id.clone();
+
+    // Create an internal line on panel A while seam S still exists.
+    let with_line = authoring::apply(
+        &sewn,
+        Command::InternalLine {
+            panel: panel_a.clone(),
+            points: vec![DVec2::new(0.10, 0.20), DVec2::new(0.40, 0.20)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let line_id = with_line.panels[0]
+        .polygon
+        .as_ref()
+        .unwrap()
+        .lines
+        .last()
+        .unwrap()
+        .id
+        .clone();
+
+    // Even if stale seam S is still present in selection.seam, selecting the newly created
+    // internal line must resolve to RemoveLine and leave seam S untouched.
+    let sel_line = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(line_id.clone()),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a.clone()],
+    };
+    let cmd = authoring::delete_command(&with_line, &sel_line)
+        .expect("Delete must resolve the selected internal line");
+    assert!(
+        matches!(&cmd, Command::RemoveLine { panel, line } if panel == &panel_a && line == &line_id),
+        "expected RemoveLine({panel_a}, {line_id}), got {}",
+        cmd.name()
+    );
+    let after = authoring::apply(&with_line, cmd).unwrap().template;
+    assert!(
+        after.panels[0].polygon.as_ref().unwrap().lines.is_empty(),
+        "internal line must be removed"
+    );
+    assert!(
+        after.seams.iter().any(|s| s.id == seam_id),
+        "previously selected seam {seam_id} must remain intact"
+    );
+
+    // An unrelated outer edge selected with stale seam S must resolve to None (never deleting S).
+    let outer_unsewn = with_line.panels[0].polygon.as_ref().unwrap().edges[0].clone();
+    let sel_outer = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(outer_unsewn),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a.clone()],
+    };
+    assert!(
+        authoring::delete_command(&with_line, &sel_outer).is_none(),
+        "stale seam must not delete when an unrelated unsewn outer edge is selected"
+    );
+
+    // Selecting seam S on its own boundary still resolves to RemoveSeam(S).
+    let sel_seam_on_edge = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(edge_a),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a],
+    };
+    assert!(matches!(
+        authoring::delete_command(&with_line, &sel_seam_on_edge),
+        Some(Command::RemoveSeam { ref seam }) if seam == &seam_id
+    ));
+}

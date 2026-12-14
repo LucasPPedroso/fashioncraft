@@ -44,11 +44,18 @@ stiffness, ease, strength, fold and active state. Both parts keep equal lengths;
 the other side's stretch facing the mouth (as long as the intake) is left
 unsewn. A seam with a tear or zipper, or a notch in or within 1 mm of the
 mouth, refuses the dart. Notches, the allowance, length points of measure and
-grade rules move to the boundary after the mouth; the three new points grow as
+grade rules move to the boundary after the mouth; both dart legs (`leg_a`, `leg_b`)
+also inherit the source boundary's seam allowance and receive matching 5 mm slit
+notches 2 mm from the mouth corners, while production exports (DXF-AAMA/ASTM and
+1:1 PDF/SVG) place an apex drill hole 15 mm into the dart intake (clamped to 40 %
+of dart depth on short darts). The three new points grow as
 the boundary does in every size. The inspector's dart dialog still offers only
 unsewn boundaries. The numeric
 preview does not certify that the apex or legs fit inside a concave panel:
 Apply performs that whole-contour validation. No mesh is compiled per repaint.
+Unfolding a half piece across a straight boundary (`Command::Unfold`) clears
+`cutting.fold_edge` on the resulting whole piece so neither 1:1 prints nor
+DXF exports keep an "on the fold" mark or mirror line.
 
 ### Numeric point construction
 
@@ -149,7 +156,7 @@ For an apron added to an existing shirt: draw the rectangle, place it outside th
 
 3D picking follows compiled boundary chains, including curves and the current drape. It rejects hits hidden by the avatar or other cloth: orbit to reach the back. Highlight lines are overlays and may remain visible through geometry. A whole panel can be selected by clicking its visible surface in **Edit**, **Move 3D** or **Rotate 3D**.
 
-**Existing seams (N)** is available in the Piece tab of the inspector: select a named seam or press its **Delete** button. In **Edit** or **Sew**, click a sewn boundary in either view: both sides highlight and **Delete the seam** appears. **Del** removes the seam if exactly one is associated with the selected edge and no text field owns keyboard input. **Ctrl+Z** restores it. Removal preserves the cloth and drape. Partial boundary ranges and ordered 1:N / M:N chains are supported; see [documents and sewing](documents-and-sewing.md). Dedicated manufacturing notches remain planned. Editing one member of an equal-length seam can be rejected if it changes that length: remove/recreate the relation with explicit easing when appropriate.
+**Existing seams (N)** is available in the Piece tab of the inspector: select a named seam or press its **Delete** button. In **Edit** or **Sew**, click a sewn boundary in either view: both sides highlight and **Delete the seam** appears. **Del** (or **Backspace** when not drafting), **Edit › Delete**, and **Delete** in the 2D selection context menu all resolve through `resolve_delete_for` and `authoring::delete_command` in the same specificity order: a selected boundary first (the selected seam if it belongs to that boundary, the boundary's single seam if only one seam uses it, or an unsewn internal line/shape via `Command::RemoveLine`; unsewn outer edges and ambiguous multi-seam edges refuse deletion and report why), then an explicitly selected seam when no boundary is selected (including seams created by **Cut and sew**), then a deletable remembered contour point in **Edit** (`Command::RemovePoint`; a blocked or non-editable remembered point refuses deletion and reports why instead of deleting the piece), and finally selected panels (`Command::RemovePanels`) only when no boundary, seam, remembered contour point, or board point selection is active. Keyboard **Del**/**Backspace** restricts panel deletion to **Edit** and **Place**, while **Edit › Delete** deletes selected panels when nothing more specific is selected, propagates rejected edits (including seam removal), and reports the reason when nothing can be deleted. Selecting pieces via box/lasso, **Select all**, **Invert selection**, paste, or agent `select`, as well as dragging a contour point or piece body, clears stale boundary and seam selections; **Walk seam** and tear actions update `edge` coherently with the chosen seam. Right-clicking in **Sew** (normal, M:N, or Free sewing) opens the 2D selection context menu without modifying the in-progress sewing draft, uses the cursor parameter along sewn outer edges and internal lines to pick the seam under the cursor, and reports the refusal reason in status when deletion is blocked instead of closing silently. **Ctrl+Z** restores the removed seam, internal line/shape, point, or piece. Seam removal preserves the cloth and drape. Partial boundary ranges and ordered 1:N / M:N chains are supported; see [documents and sewing](documents-and-sewing.md). Dedicated manufacturing notches remain planned. Editing one member of an equal-length seam can be rejected if it changes that length: remove/recreate the relation with explicit easing when appropriate.
 
 ## Place and simulate
 

@@ -22,20 +22,20 @@ by an INSERT in a row. Inside each block:
 |---|---|---|
 | 1 | Cut line | Closed POLYLINE: the sewing outline grown by the stored seam allowances, or the outline itself when there are none |
 | 14 | Sew line | Closed POLYLINE: the panel outline, written only when it differs from the cut line |
-| 11 | Internal cutouts | Closed POLYLINE per hole (its cut line); its sew line goes on 14 when the hole has an allowance |
-| 8 | Internal lines | POLYLINE, open or closed |
+| 11 | Internal cutouts | Closed POLYLINE per real cutout hole (its cut line); its sew line goes on 14 when the hole has an allowance. Holes whose edges are all sewn to each other within the same piece (internal darts such as diamond darts) are never written on layer 11 |
+| 8 | Internal lines | POLYLINE, open or closed, including the closed stitching outline of internal self-sewn darts (diamond darts) |
 | 2 / 3 | Turn / curve points | A POINT on every point of the lines above: turn points on every outline point of the panel, curve points on the points sampled along its curves |
 | 4 | Notches | A POINT on the cut line: Z (group 30) its depth, thickness (39) its opening (V notches only), angle (50) the direction it cuts into the piece, degrees counter-clockwise from +X |
 | 7 | Grain line | LINE through the middle of the piece, 60 % of its extent along the grain, drawn in the warp's direction |
-| 13 | Drill holes | A POINT at the centre of every button on the piece |
+| 13 | Drill holes | A POINT at the centre of every button on the piece and at every dart apex (diamond darts and open contour darts), backed off 15 mm into the dart intake (clamped to 40 % of dart depth on short darts) |
 | 8 | Buttonholes | An open two-point POLYLINE along every buttonhole's slit, with the other internal lines |
 | 1 | Piece System Text | `Piece Name:`, `Quantity: R,L`, `Size:` and `Material:` (the fabric's name) |
 | 15 | Annotation | `Category:` when the piece has a cutting category, then the piece's notes, one text each |
 | 6 | Mirror (fold) line | LINE along the straight boundary a piece cut on the fold is placed on |
 
 Layers 6 and 13 are declared in the layer table only by files that use them, so a garment
-without buttons or fold lines is written exactly as before. Zippers, topstitching, piping and
-3D objects are not cutting marks and stay out of the file.
+without buttons, darts or fold lines is written exactly as before. Zippers, topstitching,
+piping and 3D objects are not cutting marks and stay out of the file.
 
 Once in the drawing, on layer 1 below the pieces, the Style System Text: `Style Name:`,
 `Creation Date:` (dd-mm-yyyy) and `Creation Time:` (hh:mm), both in UTC, `Author:`
@@ -66,7 +66,9 @@ The field is written only when it differs from the default (one as drawn, nothin
 older documents load and save unchanged. It is draft data: it is left out of the physics
 comparison and of the saved drape's mesh signature, so changing it never resets the drape. A
 fold boundary that a later edit renames or curves is ignored by the export and shown as missing
-in the inspector; the piece is still drawn and simulated as the half it is.
+in the inspector; unfolding a half piece (`Command::Unfold`) clears `fold_edge` so the unfolded
+whole piece exports no layer 6 mirror line and prints no "on the fold" label. The piece is still
+drawn and simulated as the half it is while folded.
 
 **AAMA and ASTM differ little in what FashionCraft writes.** ASTM files carry the ASTM version
 line and declare the ASTM notch layers 80–83. FashionCraft has only slit and V notches, and both
@@ -91,13 +93,32 @@ step.
   allowance. The allowance is measured per boundary: the median distance from the sew line's
   segments to the cut line, to 0.01 mm. Without a sew line, the cut line is the outline and
   there is no allowance.
-- Boundaries split at the turn points that lie on the sew line. Without any, the sew line is
-  split at its corners, where it turns more than 30°. A run of curve points becomes one cubic
-  when one fits within 0.1 mm and keeps its length within 0.02 mm, and its straight segments
-  otherwise.
+- Boundaries split at the turn points that lie on the sew line, and also at outline
+  grade-rule points across all non-notch, non-internal, non-cutout outline layers (layer 14
+  sew, legacy layer 5, point layers 2/3/13, and layer 1 whenever it sits on the sew line
+  within 0.05 mm — even when a separate layer-14 sew line coincides with layer 1; if both
+  layer 14 and layer 1 place a rule at the same sew vertex, layer 14 wins and a differing
+  layer-1 rule is noted). Only layer-1 grade points that lie off the sew line (`> 0.05 mm`)
+  fall back to cut-line projection when no non-layer-1 outline rules exist, and each
+  projected point is bounded by the mitered local seam allowance plus a 2 mm tolerance
+  (`cut_projection_limit`) so stray distant rules never snap onto unrelated sew vertices.
+  Interior outline grade points split the curve **only when** a `.rul` grade rule table is
+  active and that point's rule actually moves in at least one size, so moving graded outline
+  points become exact boundary endpoints without shattering curves when a CAD tags every
+  vertex with `# n`. Without a `.rul` table, or for rules with zero growth in every size,
+  interior grade-rule points do not split the curve (their count is noted on the piece) and
+  the sew line keeps its piecewise cubic fit between turn points. Without any turn or moving
+  grade points, the sew line is split at its corners, where it turns more than 30°. Each run
+  between split points is fitted as one cubic when one fits within 0.1 mm and keeps its
+  length within 0.02 mm; otherwise it is split recursively at the sample of largest error
+  into piecewise cubics within the same tolerances, keeping the split points exact and
+  falling back to straight segments only at two-sample spans.
 - Notches written as points on layers 4 and 80–83, or as lines on layer 4. Each is followed
-  inward onto the sew line and placed on its boundary by length. Its depth is kept. A notch on
-  layer 4 with an opening is a V, otherwise a slit.
+  inward onto the sew line and placed on its boundary by length. Piecewise curve fitting avoids
+  placing interior splits inside a notch's end clearance (with a neighbouring-boundary fallback
+  at non-turn splits that notes how many millimetres the notch moved when displaced), so
+  notches on long curves stay at their file position. Its depth is kept. A notch on layer 4
+  with an opening is a V, otherwise a slit.
 - The grain line (7), as an axis in [0°, 180°), to 0.01°.
 - Internal lines (8) inside the piece, internal cutouts (11, with their own allowance when a sew
   line on 14 goes round them).
@@ -114,18 +135,53 @@ step.
 - The file may be UTF-8 or Windows-1252, and `\U+XXXX` escapes are decoded.
 
 **Converted with a note:**
+- Open internal lines whose endpoints fall on the outline or a cutout rim (within 0.15 mm) are
+  pulled inward along the line by 1 mm (10 % of their length for lines shorter than 10 mm), and
+  the amount shortened is noted on the piece. **Limitation:** compiled panels require internal
+  lines to stay strictly inside the fabric, so lines that touch an outline or cutout rim are
+  shortened by 1 mm rather than remaining flush with it.
+- Internal lines that touch or cross, or — during DXF import only — pass within 0.1 mm
+  (`MIN_LINE_CLEARANCE_M` in `dxf_aama::template`, guarding against near-touching CAD
+  segments that can exhaust constrained Delaunay refinement at 25° / 20 000 vertices or hit
+  the `1e-14 m²` triangle-area floor) of the outline, a cutout, another internal line or
+  themselves — or that fail default 25 mm meshing or exceed the 64-line limit — are left out
+  with a note naming the line and the reason. Shared pattern validation (`domain::validate`)
+  only forbids touching or crossing, preserving compatibility with existing saved projects.
+  Invalid cutouts are left out with a note.
+- A piece whose own outline is self-intersecting, degenerate, or fails default 25 mm meshing
+  is rejected in the review with the exact reason, matching `compile` so an approved piece
+  does not fail on add with default meshing.
 - T, castle, check and U notches come in as slits.
 - Internal lines with more than 64 points are simplified, and the deviation is shown.
 - A cut line that is not an even offset of the sew line (turned-back or squared corners) is
   reported with its largest gap.
 - An allowance over 100 mm is left out.
-- A notch too close to a boundary's end is left out.
+- A notch that fails validation is left out with the exact validation reason.
 - A notch without a depth gets 5 mm.
 
-**Grading:** a graded garment is written in its base size, with grade rule numbers (`# n`) on
-its points (layer 5, notches on layer 4), a grade reference line on layer 5 and the rule table
-in a `.rul` file beside the DXF. A `.rul` beside a DXF being imported is read with it. What is
-written and why: [grading](grading.md).
+**Grading:** a graded garment is written in its base size, with each grade rule number (`# n`)
+written on the layer of the point it grades (14 sew line and cutout sew lines, 1 cut line or
+outline without allowance, 11 cutouts, 8 internal lines, 4 notches), a horizontal grade
+reference line on layer 5, and the rule table in a `.rul` file beside the DXF (table name
+capped at 40 characters on export and trimmed to 40 with a note on import). The reader accepts
+`# n` (including negative rule numbers such as `# -1`) on layers 1–5, 8, 11, 13, 14 and 80–83,
+including legacy layer-5 exports; grade rule numbers are never stored as cutting notes or
+written to layer 15. Writing each rule number on its point's layer was verified with a private
+interoperability test by opening a FashionCraft export in a commercial pattern CAD; no vendor
+files or code were copied. What is written and why: [grading](grading.md).
+
+**Known limitations when importing with a rule table** (`prepare_with_rules`, v0.2.8):
+- Re-importing a graded DXF that FashionCraft exported can split its smooth curves into short
+  straight segments and leave out a seam allowance. These are the curves where most samples
+  carry `# n`.
+- A notch on or within about 1 mm of a moving interior grade point can shift.
+- A concave corner graded only on the cut line (layer 1) can snap to a neighbouring curve
+  sample, off by up to about 1 mm and without its allowance.
+- A layer-1 rule that lies off the outer cut ring is projected onto the sew outline without a
+  note.
+
+Check imported pieces before cutting. A real CAD hoodie export with its rule table came in
+within 0.35 mm of the CAD's own graded sizes.
 
 **Stored in the new panels:** quantity, category, fold boundary, and the texts that are no key
 as cutting notes (at most 16, of 200 characters each).
@@ -137,8 +193,9 @@ as cutting notes (at most 16, of 200 characters each).
 - Grade reference lines (5), stripe and plaid lines (9, 10) and quality validation curves
   (84–87).
 - Drill holes (13).
-- Texts other than the keys above (`Rotation:`, `Flip:`, free annotation on 15, and so on). Grade
-  rule numbers and point marks (texts on layers 2–5, 13 and 80–83) are counted in one line.
+- Texts other than the keys above (`Rotation:`, `Flip:`, free annotation on 15, and so on).
+  Non-rule point marks on layers 2–5, 13 and 80–83 are counted in one line (`# n` grade rule
+  numbers on layers 1–5, 8, 11, 13, 14 and 80–83 are imported as grade points).
 - SPLINE, ELLIPSE, HATCH and other entities; entities on layers that are not numbered; entities
   outside a block; arrays of insertions.
 - A block inserted more than once is imported once.
@@ -180,8 +237,11 @@ The samples are in `tests/fixtures/dxf-aama/`:
 - `handmade-layer15-aama.dxf`, written by hand the same way: every piece text (`Piece Name:`,
   `Quantity:`, `Category:` and a free note) on the annotation layer 15, with a mirror line and
   a drill hole.
+- `handmade-cad-grading.dxf` and `handmade-cad-grading.rul`, written by hand from the public
+  descriptions: grade rule numbers `# n` (including `# -1`) on point layers 1, 8, 11 and 14,
+  and repeated rules on layers 1 and 14 without seam allowance.
 
-No sample comes from Marvelous Designer or CLO.
+No sample comes from a commercial application.
 
 ### Checked in LibreCAD
 
@@ -200,8 +260,8 @@ T-shirt opened with:
 
 LibreCAD shows that the files are sound DXF with their blocks, layers and geometry where they
 belong. It knows nothing of apparel, so it says nothing about how a pattern CAD reads
-the notches, the piece texts or the units. **That still needs a pattern CAD:** Gerber, Lectra,
-Optitex or Audaces, which a workshop has. Valentina and Seamly2D write these files but do not
+the notches, the piece texts or the units. **That still needs a commercial pattern CAD**, which a
+workshop has. Valentina and Seamly2D write these files but do not
 open them.
 
 ### Checked in CADCraft
@@ -221,7 +281,7 @@ packaging, not this file.
 
 ## Where each rule comes from
 
-ASTM D6673 is a paid standard and was not consulted. Marvelous Designer and CLO files were not
+ASTM D6673 is a paid standard and was not consulted. Files from commercial garment applications were not
 read either. The rules come from these public descriptions:
 
 - **[DH]** S. Bakker, *ePattern ASTM Standard*, DH Patterns and Fit, 2011–12:
@@ -249,13 +309,13 @@ read either. The rules come from these public descriptions:
   2019): <https://store.astm.org/d6673-10.html>.
 - **[NIST]** NISTIR 5969, which places AAMA's format on the AutoCAD R11/R12 DXF:
   <https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5969.pdf>.
-- **[ezdxf]** Its D6673 writer documentation (release 12, 7-bit ASCII text):
-  <https://ezdxf.readthedocs.io/en/stable/addons/gerber_D6673.html>. The discussion "every
+- **[ezdxf]** Its D6673 writer addon documentation (release 12, 7-bit ASCII text):
+  <https://ezdxf.readthedocs.io/en/stable/addons/>. The discussion "every
   block is a pattern piece", with a real file written in capitals:
   <https://github.com/mozman/ezdxf/discussions/789>.
 - **[forum]** A pattern maker's description of the texts (`Size:`, `Category:`,
   `METRIC (mm)` / `ENGLISH (inch)`, block names `piece_size`):
-  <https://discourse.mcneel.com/t/export-file-for-modaris-lectra-need-dxf-aama-or-astm/9708>.
+  <https://discourse.mcneel.com/t/9708>.
 - **[astm-parser]** An open-source reader's notes (`Piece Name:`, `Size:`, `Sample Size:`,
   `Style Name:`, `Units:`): <https://github.com/ksons/astm-parser/blob/main/docs/opf-spec.md>.
 - **[DXF]** Autodesk's DXF reference for the entity groups (POINT thickness and Z, INSERT scale
@@ -277,5 +337,5 @@ read either. The rules come from these public descriptions:
   no size key, and its graded nests use `Size Name:`. Both are read.
 - **`$INSUNITS` and `$MEASUREMENT`:** written only for general DXF viewers. No apparel source
   mentions them, and the `Units:` text wins when they disagree.
-- **Layer-19 text:** some Lectra/Modaris exports put text on layer 19. It is a vendor habit
+- **Layer-19 text:** some commercial pattern-CAD exports put text on layer 19. It is a vendor habit
   that the sources do not confirm, so it is neither written nor treated specially.
