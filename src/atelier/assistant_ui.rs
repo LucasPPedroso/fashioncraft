@@ -11,6 +11,8 @@ mod cli_process;
 mod codex_cli;
 #[path = "gemini_cli.rs"]
 mod gemini_cli;
+#[path = "opencode_cli.rs"]
+mod opencode_cli;
 
 use super::agent_hub::{Job, QUEUED, wait_for};
 use super::assistant_keys::{self, Source};
@@ -1725,6 +1727,7 @@ impl Atelier {
                     Provider::ClaudeCli => Box::new(claude_cli::Cli(&stopped)),
                     Provider::GeminiCli => Box::new(gemini_cli::Cli(&stopped)),
                     Provider::AntigravityCli => Box::new(antigravity_cli::Cli(&stopped)),
+                    Provider::OpenCodeCli => Box::new(opencode_cli::Cli(&stopped)),
                     _ => Box::new(Http::new()),
                 };
                 let mut conversation = conversation.lock().unwrap_or_else(|e| e.into_inner());
@@ -1921,6 +1924,12 @@ impl Atelier {
         if provider == Provider::AntigravityCli {
             ui.small(tr(
                 "Uses your Antigravity CLI (agy) login. Messages and requested screenshots go to Google Antigravity.",
+            ));
+            return;
+        }
+        if provider == Provider::OpenCodeCli {
+            ui.small(tr(
+                "Uses your OpenCode login and default model. Messages and requested screenshots go to the provider configured in OpenCode.",
             ));
             return;
         }
