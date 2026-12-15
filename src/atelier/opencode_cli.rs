@@ -37,6 +37,33 @@ fn executable() -> PathBuf {
     )
 }
 
+/// The models OpenCode offers, as `provider/model`, in the order it lists them.
+pub(super) fn models() -> io::Result<Vec<String>> {
+    let output = Command::new(executable()).arg("models").output().map_err(|e| {
+        io::Error::other(format!(
+            "Could not start OpenCode CLI: {e}. Install OpenCode or set FASHIONCRAFT_OPENCODE to its executable."
+        ))
+    })?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(io::Error::other(if detail.is_empty() {
+            "OpenCode CLI could not list its models.".to_owned()
+        } else {
+            detail.lines().last().unwrap_or(detail).trim().to_owned()
+        }));
+    }
+    Ok(parse_models(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_models(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Builds the plain-text prompt and writes any screenshots into `dir`, returning the prompt and
 /// the screenshot files to attach with `--file`.
 fn input(dir: &Path, body: &Value) -> io::Result<(String, Vec<PathBuf>)> {
@@ -177,6 +204,19 @@ impl Cli<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_are_read_from_one_id_per_line() {
+        assert_eq!(
+            parse_models(
+                "opencode-go/claude-haiku-5-5\n\n  omniroute/ds-web/deepseek-v4-flash  \n"
+            ),
+            vec![
+                "opencode-go/claude-haiku-5-5".to_owned(),
+                "omniroute/ds-web/deepseek-v4-flash".to_owned(),
+            ]
+        );
+    }
 
     #[test]
     fn provider_round_trips_and_needs_no_api_key() {

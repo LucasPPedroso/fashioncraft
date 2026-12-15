@@ -68,8 +68,10 @@ Set `FASHIONCRAFT_GEMINI` to pick a specific executable. External MCP access can
 Connection. The assistant runs `opencode run --format json` in an isolated temporary working
 directory, sending the system message, tool catalogue and conversation as the prompt on standard
 input and any requested screenshots as `--file view-N.png`. It uses your existing OpenCode login
-and configured default model; leave Model blank for that default, or enter a `provider/model`
-value to pass as `--model`. OpenCode's newline-delimited JSON text events are read back as the
+and configured default model. The model menu asks `opencode models` for the available
+`provider/model` IDs and caches them, with **Refresh models** beside the field to reload the list.
+Leave Model at **OpenCode default** for the default, or pick one of the listed models to pass it as
+`--model`. OpenCode's newline-delimited JSON text events are read back as the
 usual `{"text","tool","arguments"}` reply, and FashionCraft executes the requested garment tools
 in the open editor. External MCP access can stay off. Set `FASHIONCRAFT_OPENCODE` to pick a
 specific executable.

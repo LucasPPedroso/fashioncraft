@@ -2677,6 +2677,7 @@ fn spanish(text: &str) -> Option<&'static str> {
             "Usa tu sesión de Antigravity CLI (agy). Los mensajes y las capturas solicitadas se envían a Google Antigravity."
         }
         "OpenCode default" => "Modelo predeterminado de OpenCode",
+        "Refresh models" => "Actualizar modelos",
         "Uses your OpenCode login and default model. Messages and requested screenshots go to the provider configured in OpenCode." => {
             "Usa tu sesión de OpenCode y su modelo predeterminado. Los mensajes y las capturas solicitadas se envían al proveedor configurado en OpenCode."
         }
